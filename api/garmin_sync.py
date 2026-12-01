@@ -20,11 +20,13 @@ try:
     from api.garmin_strength_sets import extract_exercise_rows
     from api.recovery_signals import RESTING_HR_BASELINE_DAYS, SLEEP_RECENT_NIGHTS, recovery_notes
     from api.garmin_ftp import extract_cycling_ftp
+    from api.garmin_vo2max import extract_vo2max
 except ImportError:
     from garmin_extract import extract_hrv_ms, extract_stress_avg, non_null_fields
     from garmin_strength_sets import extract_exercise_rows
     from recovery_signals import RESTING_HR_BASELINE_DAYS, SLEEP_RECENT_NIGHTS, recovery_notes
     from garmin_ftp import extract_cycling_ftp
+    from garmin_vo2max import extract_vo2max
 
 # USER_ID fijo porque este es un proyecto de un solo usuario (ver README) --
 # decisión intencional, no un descuido. Protegida por assert_single_user(),
@@ -386,6 +388,48 @@ def save_garmin_ftp(garmin, supabase, target_date_str):
         print(f"⚠️ Error guardando el FTP de Garmin en Supabase: {e}")
 
 
+def save_garmin_vo2max(garmin, supabase, target_date_str):
+    """Guarda en `seasons.notes` (garmin_vo2max / garmin_vo2max_sport / garmin_vo2max_date) el VO2max que
+    Garmin tiene registrado, para mostrarlo en Ajustes junto al objetivo. Mejor esfuerzo: nunca bloquea el
+    sync y solo escribe si el valor cambia."""
+    if supabase is None:
+        return
+    try:
+        found = extract_vo2max(garmin.get_max_metrics(target_date_str))
+    except Exception as e:
+        print(f"⚠️ No se pudo leer el VO2max de Garmin: {e}")
+        return
+    if found is None:
+        print("⚠️ Garmin no devolvió un VO2max reconocible; se ignora.")
+        return
+    try:
+        resp = (
+            supabase.table("seasons")
+            .select("id, notes")
+            .eq("user_id", USER_ID)
+            .eq("status", "active")
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        if not rows:
+            return
+        season = rows[0]
+        notes = season.get("notes") or {}
+        if notes.get("garmin_vo2max") == found["value"] and notes.get("garmin_vo2max_sport") == found["sport"]:
+            return
+        notes = {
+            **notes,
+            "garmin_vo2max": found["value"],
+            "garmin_vo2max_sport": found["sport"],
+            "garmin_vo2max_date": target_date_str,
+        }
+        supabase.table("seasons").update({"notes": notes}).eq("id", season["id"]).eq("user_id", USER_ID).execute()
+        print(f"✅ VO2max de Garmin guardado: {found['value']} ({found['sport']}).")
+    except Exception as e:
+        print(f"⚠️ Error guardando el VO2max de Garmin en Supabase: {e}")
+
+
 def sync_day(garmin, supabase, target_date_str):
     """Descarga sueño/estrés/VFC/FC reposo/actividades/body battery de Garmin
     Connect para `target_date_str`, los guarda en Supabase, y recalcula
@@ -442,6 +486,7 @@ def sync_day(garmin, supabase, target_date_str):
     save_activities(supabase, target_date_str, activities)
     fatigue = calculate_fatigue_index(supabase, target_date_str, today_hrv_ms=hrv_avg)
     save_garmin_ftp(garmin, supabase, target_date_str)
+    save_garmin_vo2max(garmin, supabase, target_date_str)
 
     return {
         "date": target_date_str,

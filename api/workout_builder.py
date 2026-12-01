@@ -52,9 +52,19 @@ Z2_LOW_PCT = 0.65
 Z2_HIGH_PCT = 0.75
 Z2_ASSUMED_IF = 0.70  # punto medio de la zona, para despejar duración desde TSS
 
+# "Picante" obligatorio en las Z2 del plan (rodillo): unos arranques cortos en mitad de la sesión para
+# activar, sin sumar apenas TSS. Se calculan sobre el FTP con el que ya se calculan las zonas (con sus
+# descuentos), así que nunca son un esfuerzo máximo. Si la sesión es demasiado corta, va sin ellos.
+Z2_BURST_REPS = 4
+Z2_BURST_SECONDS = 30
+Z2_BURST_RECOVERY_SECONDS = 210
+Z2_BURST_LOW_PCT = 1.20
+Z2_BURST_HIGH_PCT = 1.30
+Z2_SPICE_MIN_FLAT_SECONDS = 600  # mínimo de Z2 plana (antes y después de los arranques, en total)
+
 QUALITY_WARMUP_SECONDS = 600
 QUALITY_COOLDOWN_SECONDS = 600
-QUALITY_INTERVAL_SECONDS = 180
+QUALITY_INTERVAL_SECONDS = 120
 QUALITY_RECOVERY_SECONDS = 180
 QUALITY_INTERVAL_LOW_PCT = 1.05
 QUALITY_INTERVAL_HIGH_PCT = 1.20
@@ -64,7 +74,7 @@ QUALITY_WARMUP_COOLDOWN_IF = 0.60
 QUALITY_INTERVAL_IF = 1.10
 QUALITY_RECOVERY_IF = 0.55
 QUALITY_MIN_REPS = 3
-QUALITY_MAX_REPS = 8
+QUALITY_MAX_REPS = 5
 
 # --- Sesión extra en el gimnasio, por pulso (ajustable) ---
 # Intervalos largos a propósito: el pulso tarda 60-90 s en subir, con
@@ -81,6 +91,13 @@ HR_INTERVALS_REPS = 3
 HR_INTERVALS_WORK_ZONE = 4
 HR_INTERVALS_EASY_ZONE = 2
 HR_VARIANTS = ("hr_recovery", "hr_z2", "hr_intervals")
+# "Picante" OPCIONAL en la Z2 extra del gimnasio: 3 bloques de 2' en Z4 dentro de los 30' de Z2. Largos
+# por el mismo motivo que arriba (el pulso tarda en subir).
+HR_Z2_SPICE_LEAD_SECONDS = 600
+HR_Z2_SPICE_REPS = 3
+HR_Z2_SPICE_WORK_SECONDS = 120
+HR_Z2_SPICE_WORK_ZONE = 4
+HR_Z2_SPICE_EASY_SECONDS = 180
 
 
 def _tss_for_block(seconds, intensity_factor):
@@ -97,33 +114,63 @@ def _power_zone_target(ftp_watts, low_pct, high_pct):
     }
 
 
-def _build_z2_workout(ftp_watts, date_str, planned_tss=None, duration_minutes=None):
+def _power_step(step_order, step_type, seconds, zone):
+    return {
+        "type": "ExecutableStepDTO",
+        "stepOrder": step_order,
+        "stepType": step_type,
+        "endCondition": END_CONDITION_TIME,
+        "endConditionValue": seconds,
+        "targetType": zone["targetType"],
+        "targetValueOne": zone["targetValueOne"],
+        "targetValueTwo": zone["targetValueTwo"],
+    }
+
+
+def _build_z2_workout(ftp_watts, date_str, planned_tss=None, duration_minutes=None, spice=True):
     """`duration_minutes` cubre las z2 de reaclimatación (decisión 5), que no
     llevan `planned_tss` a propósito -- si viene, manda sobre la derivación
-    por TSS."""
+    por TSS. Con `spice` (por defecto, obligatorio en el plan) mete unos
+    arranques cortos en mitad de la sesión; la duración total no cambia."""
     if duration_minutes is not None:
         duration_seconds = max(600, round(duration_minutes * 60))
     else:
         duration_seconds = max(600, round((planned_tss / (Z2_ASSUMED_IF**2 * 100)) * 3600))
     zone = _power_zone_target(ftp_watts, Z2_LOW_PCT, Z2_HIGH_PCT)
 
-    step = {
-        "type": "ExecutableStepDTO",
-        "stepOrder": 1,
-        "stepType": STEP_TYPE_INTERVAL,
-        "endCondition": END_CONDITION_TIME,
-        "endConditionValue": duration_seconds,
-        "targetType": zone["targetType"],
-        "targetValueOne": zone["targetValueOne"],
-        "targetValueTwo": zone["targetValueTwo"],
-    }
+    spice_seconds = Z2_BURST_REPS * (Z2_BURST_SECONDS + Z2_BURST_RECOVERY_SECONDS)
+    flat_seconds = duration_seconds - spice_seconds
+
+    if spice and flat_seconds >= Z2_SPICE_MIN_FLAT_SECONDS:
+        burst_zone = _power_zone_target(ftp_watts, Z2_BURST_LOW_PCT, Z2_BURST_HIGH_PCT)
+        lead_seconds = round(flat_seconds / 2)
+        tail_seconds = flat_seconds - lead_seconds
+        repeat_group = {
+            "type": "RepeatGroupDTO",
+            "stepOrder": 2,
+            "stepType": STEP_TYPE_REPEAT,
+            "numberOfIterations": Z2_BURST_REPS,
+            "workoutSteps": [
+                _power_step(1, STEP_TYPE_INTERVAL, Z2_BURST_SECONDS, burst_zone),
+                _power_step(2, STEP_TYPE_RECOVERY, Z2_BURST_RECOVERY_SECONDS, zone),
+            ],
+            "endCondition": END_CONDITION_ITERATIONS,
+            "endConditionValue": float(Z2_BURST_REPS),
+        }
+        steps = [
+            _power_step(1, STEP_TYPE_INTERVAL, lead_seconds, zone),
+            repeat_group,
+            _power_step(3, STEP_TYPE_INTERVAL, tail_seconds, zone),
+        ]
+    else:
+        steps = [_power_step(1, STEP_TYPE_INTERVAL, duration_seconds, zone)]
 
     return {
         "workoutName": f"Z2 {date_str}",
         "sportType": SPORT_TYPE_CYCLING,
         "estimatedDurationInSecs": duration_seconds,
         "workoutSegments": [
-            {"segmentOrder": 1, "sportType": SPORT_TYPE_CYCLING, "workoutSteps": [step]}
+            {"segmentOrder": 1, "sportType": SPORT_TYPE_CYCLING, "workoutSteps": steps}
         ],
     }
 
@@ -243,12 +290,35 @@ def _hr_workout(name, steps, total_seconds):
     }
 
 
-def build_hr_workout(variant, date_str):
+def build_hr_workout(variant, date_str, spice=False):
     """Sesión extra de bici en el gimnasio, dirigida por pulso. `variant` la
-    elige mi-entrenador-web (lib/extra-session.ts) según la fatiga."""
+    elige mi-entrenador-web (lib/extra-session.ts) según la fatiga. `spice`
+    (opcional, solo `hr_z2`) añade unos bloques cortos en Z4."""
     if variant == "hr_recovery":
         step = _hr_step(1, STEP_TYPE_RECOVERY, HR_RECOVERY_SECONDS, HR_RECOVERY_ZONE)
         return _hr_workout(f"Extra gym recuperación {date_str}", [step], HR_RECOVERY_SECONDS)
+
+    if variant == "hr_z2" and spice:
+        work_and_easy = HR_Z2_SPICE_REPS * (HR_Z2_SPICE_WORK_SECONDS + HR_Z2_SPICE_EASY_SECONDS)
+        tail_seconds = HR_Z2_SECONDS - HR_Z2_SPICE_LEAD_SECONDS - work_and_easy
+        repeat_group = {
+            "type": "RepeatGroupDTO",
+            "stepOrder": 2,
+            "stepType": STEP_TYPE_REPEAT,
+            "numberOfIterations": HR_Z2_SPICE_REPS,
+            "workoutSteps": [
+                _hr_step(1, STEP_TYPE_INTERVAL, HR_Z2_SPICE_WORK_SECONDS, HR_Z2_SPICE_WORK_ZONE),
+                _hr_step(2, STEP_TYPE_RECOVERY, HR_Z2_SPICE_EASY_SECONDS, HR_Z2_ZONE),
+            ],
+            "endCondition": END_CONDITION_ITERATIONS,
+            "endConditionValue": float(HR_Z2_SPICE_REPS),
+        }
+        steps = [
+            _hr_step(1, STEP_TYPE_INTERVAL, HR_Z2_SPICE_LEAD_SECONDS, HR_Z2_ZONE),
+            repeat_group,
+            _hr_step(3, STEP_TYPE_INTERVAL, tail_seconds, HR_Z2_ZONE),
+        ]
+        return _hr_workout(f"Extra gym Z2 + picante {date_str}", steps, HR_Z2_SECONDS)
 
     if variant == "hr_z2":
         step = _hr_step(1, STEP_TYPE_INTERVAL, HR_Z2_SECONDS, HR_Z2_ZONE)
@@ -297,7 +367,7 @@ def _summarize_step(step, reps):
 
     entry = {
         "label": label,
-        "duration_minutes": round(step["endConditionValue"] / 60),
+        "duration_minutes": round(step["endConditionValue"] / 60, 2),
     }
     if step.get("targetType", {}).get("workoutTargetTypeId") == TARGET_POWER_ZONE["workoutTargetTypeId"]:
         entry["target_low_watts"] = step["targetValueOne"]

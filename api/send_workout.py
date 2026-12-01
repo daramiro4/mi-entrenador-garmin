@@ -66,7 +66,9 @@ class handler(BaseHTTPRequestHandler):
             if not date_str or variant not in HR_VARIANTS:
                 self._send_json(400, {"ok": False, "error": "missing or invalid fields"})
                 return
-            self._build_and_send(lambda: build_hr_workout(variant, date_str), date_str, preview)
+            self._build_and_send(
+                lambda: build_hr_workout(variant, date_str, spice=bool(body.get("spice"))), date_str, preview
+            )
             return
 
         has_tss = isinstance(planned_tss, (int, float))
