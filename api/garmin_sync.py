@@ -21,12 +21,14 @@ try:
     from api.recovery_signals import RESTING_HR_BASELINE_DAYS, SLEEP_RECENT_NIGHTS, recovery_notes
     from api.garmin_ftp import extract_cycling_ftp
     from api.garmin_vo2max import extract_vo2max
+    from api.acwr import compute_acwr
 except ImportError:
     from garmin_extract import extract_hrv_ms, extract_stress_avg, non_null_fields
     from garmin_strength_sets import extract_exercise_rows
     from recovery_signals import RESTING_HR_BASELINE_DAYS, SLEEP_RECENT_NIGHTS, recovery_notes
     from garmin_ftp import extract_cycling_ftp
     from garmin_vo2max import extract_vo2max
+    from acwr import compute_acwr
 
 # USER_ID fijo porque este es un proyecto de un solo usuario (ver README) --
 # decisión intencional, no un descuido. Protegida por assert_single_user(),
@@ -272,7 +274,8 @@ def _recovery_warning_notes(supabase, target_date_str):
 
 def calculate_fatigue_index(supabase, target_date_str, today_hrv_ms=None):
     """
-    ACWR = media(training_load últimos 7 días) / media(training_load últimos 28 días).
+    ACWR = (carga diaria media de los últimos 7 días) / (carga diaria media de los últimos 28 días), sumando la
+    carga de cada día (los días sin entreno cuentan 0; ver api/acwr.py).
     'Datos insuficientes' = sin ninguna actividad registrada en la ventana de 28 días.
     El HRV de hoy (si viene y hay línea base suficiente) solo puede agravar
     la recomendación del ACWR, nunca mejorarla -- mismo espíritu que la capa
@@ -283,7 +286,6 @@ def calculate_fatigue_index(supabase, target_date_str, today_hrv_ms=None):
 
     target_date = date.fromisoformat(target_date_str)
     chronic_start = (target_date - timedelta(days=27)).isoformat()
-    acute_start = target_date - timedelta(days=6)
 
     try:
         resp = (
@@ -295,36 +297,22 @@ def calculate_fatigue_index(supabase, target_date_str, today_hrv_ms=None):
             .execute()
         )
         rows = resp.data or []
+        first_resp = (
+            supabase.table("activities")
+            .select("date")
+            .eq("user_id", USER_ID)
+            .order("date")
+            .limit(1)
+            .execute()
+        )
+        first_activity_date = first_resp.data[0]["date"] if first_resp.data else None
     except Exception as e:
         print(f"⚠️ Error leyendo activities para calcular ACWR: {e}")
         return None
 
-    chronic_values = [r["training_load"] for r in rows if r.get("training_load") is not None]
-    acute_values = [
-        r["training_load"] for r in rows
-        if r.get("training_load") is not None and date.fromisoformat(r["date"]) >= acute_start
-    ]
-
-    if not chronic_values:
-        acute_load, chronic_load, acwr_ratio = None, None, None
-        recommendation = "descanso"
-        notes = "Datos insuficientes: sin actividades registradas en los últimos 28 días."
-    else:
-        chronic_load = round(sum(chronic_values) / len(chronic_values), 2)
-        acute_load = round(sum(acute_values) / len(acute_values), 2) if acute_values else 0.0
-        if chronic_load == 0:
-            acwr_ratio = None
-            recommendation = "descanso"
-            notes = "Datos insuficientes: carga crónica es 0."
-        else:
-            acwr_ratio = round(acute_load / chronic_load, 2)
-            notes = None
-            if acwr_ratio > 1.5:
-                recommendation = "descanso"
-            elif acwr_ratio > 1.3:
-                recommendation = "precaucion"
-            else:
-                recommendation = "normal"
+    result = compute_acwr(rows, target_date, first_activity_date)
+    acute_load, chronic_load = result["acute_load"], result["chronic_load"]
+    acwr_ratio, recommendation, notes = result["acwr_ratio"], result["recommendation"], result["notes"]
 
     hrv_note = _hrv_warning_note(supabase, target_date_str, today_hrv_ms)
     warnings = ([hrv_note] if hrv_note else []) + _recovery_warning_notes(supabase, target_date_str)
