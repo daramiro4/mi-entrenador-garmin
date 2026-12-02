@@ -100,6 +100,24 @@ HR_Z2_SPICE_WORK_ZONE = 4
 HR_Z2_SPICE_EASY_SECONDS = 180
 
 
+# Test de rampa (rodillo, modo ERG): escalones de 1 min que suben hasta el fallo; FTP ~= 75 % del mejor minuto
+# completo. El FTP del usuario solo sirve para dimensionar la rampa (arranque ~45 %, ~7 % FTP por minuto,
+# techo ~160 %); el resultado del test no depende de él.
+RAMP_WARMUP_SECONDS = 600
+RAMP_COOLDOWN_SECONDS = 600
+RAMP_STEP_SECONDS = 60
+RAMP_START_PCT = 0.45
+RAMP_INCREMENT_PCT = 0.07
+RAMP_MAX_PCT = 1.60
+RAMP_TARGET_BAND_PCT = 0.03
+RAMP_WARMUP_LOW_PCT = 0.50
+RAMP_WARMUP_HIGH_PCT = 0.65
+
+
+def _round5(value):
+    return int(round(value / 5.0) * 5)
+
+
 def _tss_for_block(seconds, intensity_factor):
     """TSS ~= horas * IF^2 * 100 (aproximación estándar de Coggan para bloques estables)."""
     hours = seconds / 3600
@@ -256,8 +274,54 @@ def _build_quality_workout(planned_tss, ftp_watts, date_str):
     }
 
 
-def build_cycling_workout(session_type, ftp_watts, date_str, planned_tss=None, duration_minutes=None):
+def _build_ramp_test_workout(ftp_watts, date_str):
+    start = _round5(ftp_watts * RAMP_START_PCT)
+    increment = max(10, _round5(ftp_watts * RAMP_INCREMENT_PCT))
+    ceiling = ftp_watts * RAMP_MAX_PCT
+
+    warmup_zone = _power_zone_target(ftp_watts, RAMP_WARMUP_LOW_PCT, RAMP_WARMUP_HIGH_PCT)
+    steps = [_power_step(1, STEP_TYPE_WARMUP, RAMP_WARMUP_SECONDS, warmup_zone)]
+
+    order = 2
+    watts = start
+    while watts <= ceiling:
+        band = max(3, round(watts * RAMP_TARGET_BAND_PCT))
+        zone = {
+            "targetType": TARGET_POWER_ZONE,
+            "targetValueOne": watts - band,
+            "targetValueTwo": watts + band,
+        }
+        steps.append(_power_step(order, STEP_TYPE_INTERVAL, RAMP_STEP_SECONDS, zone))
+        order += 1
+        watts += increment
+
+    steps.append(
+        {
+            "type": "ExecutableStepDTO",
+            "stepOrder": order,
+            "stepType": STEP_TYPE_COOLDOWN,
+            "endCondition": END_CONDITION_TIME,
+            "endConditionValue": RAMP_COOLDOWN_SECONDS,
+            "targetType": TARGET_NO_TARGET,
+        }
+    )
+
+    ramp_steps = order - 2
+    total_seconds = RAMP_WARMUP_SECONDS + ramp_steps * RAMP_STEP_SECONDS + RAMP_COOLDOWN_SECONDS
+    return {
+        "workoutName": f"Test de rampa {date_str}",
+        "sportType": SPORT_TYPE_CYCLING,
+        "estimatedDurationInSecs": total_seconds,
+        "workoutSegments": [{"segmentOrder": 1, "sportType": SPORT_TYPE_CYCLING, "workoutSteps": steps}],
+    }
+
+
+def build_cycling_workout(session_type, ftp_watts, date_str, planned_tss=None, duration_minutes=None, ramp_test=False):
     """Construye el JSON de un workout de ciclismo para Garmin Connect."""
+    if ramp_test:
+        if session_type != "quality":
+            raise ValueError("el test de rampa es una sesión quality")
+        return _build_ramp_test_workout(ftp_watts, date_str)
     if session_type == "z2":
         return _build_z2_workout(ftp_watts, date_str, planned_tss=planned_tss, duration_minutes=duration_minutes)
     if session_type == "quality":

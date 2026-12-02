@@ -60,6 +60,7 @@ class handler(BaseHTTPRequestHandler):
         duration_minutes = body.get("duration_minutes")
         ftp_watts = body.get("ftp_watts")
         preview = bool(body.get("preview"))
+        ramp_test = bool(body.get("ramp_test"))
 
         if session_type == EXTRA_HR_SESSION_TYPE:
             variant = body.get("variant")
@@ -80,7 +81,7 @@ class handler(BaseHTTPRequestHandler):
             not date_str
             or session_type not in SUPPORTED_SESSION_TYPES
             or not isinstance(ftp_watts, (int, float))
-            or not (has_tss or has_duration)
+            or not (has_tss or has_duration or (ramp_test and session_type == "quality"))
         ):
             self._send_json(400, {"ok": False, "error": "missing or invalid fields"})
             return
@@ -92,6 +93,7 @@ class handler(BaseHTTPRequestHandler):
                 date_str,
                 planned_tss=planned_tss if has_tss else None,
                 duration_minutes=duration_minutes if has_duration else None,
+                ramp_test=ramp_test,
             ),
             date_str,
             preview,

@@ -63,5 +63,29 @@ class HrSpiceTest(unittest.TestCase):
         self.assertEqual(len(_flat(build_hr_workout("hr_recovery", "2026-12-01", spice=True))), 1)
 
 
+class RampTestTest(unittest.TestCase):
+    def test_ramp_has_one_minute_ascending_steps_without_tss(self):
+        w = build_cycling_workout("quality", 250, "2026-12-03", ramp_test=True)
+        steps = _flat(w)
+        self.assertEqual(steps[0]["stepType"]["stepTypeKey"], "warmup")
+        self.assertEqual(steps[-1]["stepType"]["stepTypeKey"], "cooldown")
+        ramp = steps[1:-1]
+        self.assertTrue(all(st["endConditionValue"] == 60 for st in ramp))
+        mids = [(st["targetValueOne"] + st["targetValueTwo"]) / 2 for st in ramp]
+        self.assertEqual(mids, sorted(mids))
+        self.assertAlmostEqual(mids[0], 112.5, delta=5)  # ~45 % de 250 W
+        self.assertGreater(mids[-1], 250 * 1.4)
+        self.assertEqual(w["estimatedDurationInSecs"], 600 + len(ramp) * 60 + 600)
+
+    def test_ramp_only_for_quality(self):
+        with self.assertRaises(ValueError):
+            build_cycling_workout("z2", 250, "2026-12-03", ramp_test=True)
+
+    def test_ramp_summary_lists_steps(self):
+        summary = summarize_workout(build_cycling_workout("quality", 250, "2026-12-03", ramp_test=True))
+        self.assertEqual(summary["workout_name"], "Test de rampa 2026-12-03")
+        self.assertIn("target_low_watts", summary["steps"][1])
+
+
 if __name__ == "__main__":
     unittest.main()
