@@ -8,7 +8,7 @@ aquí una sola vez.
 """
 
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from supabase import create_client
 
@@ -22,6 +22,7 @@ try:
     from api.garmin_ftp import extract_cycling_ftp
     from api.garmin_vo2max import extract_vo2max
     from api.acwr import compute_acwr
+    from api.activity_series import extract_series
 except ImportError:
     from garmin_extract import extract_hrv_ms, extract_stress_avg, non_null_fields
     from garmin_strength_sets import extract_exercise_rows
@@ -29,6 +30,7 @@ except ImportError:
     from garmin_ftp import extract_cycling_ftp
     from garmin_vo2max import extract_vo2max
     from acwr import compute_acwr
+    from activity_series import extract_series
 
 # USER_ID fijo porque este es un proyecto de un solo usuario (ver README) --
 # decisión intencional, no un descuido. Protegida por assert_single_user(),
@@ -115,7 +117,7 @@ def save_daily_metrics(supabase, date_str, sleep_score, sleep_duration_minutes, 
         print(f"⚠️ Error guardando daily_metrics en Supabase: {e}")
 
 
-def save_activities(supabase, date_str, activities):
+def save_activities(supabase, date_str, activities, garmin=None):
     if supabase is None or not activities:
         return
     rows = []
@@ -155,6 +157,53 @@ def save_activities(supabase, date_str, activities):
         print(f"⚠️ Error guardando activities en Supabase: {e}")
         return
     save_strength_exercises(supabase, date_str, activities, result)
+    if garmin is not None:
+        save_activity_series(garmin, supabase, result.data or [])
+
+
+def store_activity_series(garmin, supabase, activity_id, external_id):
+    """Descarga la serie de vatios/pulso de UNA actividad y la guarda en `activity_details`.
+
+    Devuelve True si quedó guardada. Nunca lanza: la serie solo alimenta las gráficas del detalle, no puede
+    romper la sincronización. El análisis ya guardado de la web no se toca (el upsert solo escribe las columnas de la serie).
+    """
+    try:
+        details = garmin.get_activity_details(int(external_id))
+        series = extract_series(details)
+    except Exception as e:
+        print(f"⚠️ No se pudo descargar la serie de la actividad {external_id}: {e}")
+        return False
+    if series is None:
+        return False
+    try:
+        supabase.table("activity_details").upsert({
+            "activity_id": activity_id,
+            "user_id": USER_ID,
+            "series": series,
+            "sample_count": len(series["t"]),
+            "series_fetched_at": datetime.now(timezone.utc).isoformat(),
+        }, on_conflict="activity_id").execute()
+        return True
+    except Exception as e:
+        print(f"⚠️ Error guardando la serie de la actividad {external_id}: {e}")
+        return False
+
+
+def save_activity_series(garmin, supabase, saved_rows):
+    """Serie de las salidas de ciclismo recién sincronizadas que aún no la tienen (el resto no tiene vatios/pulso útiles)."""
+    cycling = [r for r in saved_rows if r.get("activity_type") == "cycling" and r.get("external_id")]
+    if not cycling:
+        return
+    try:
+        have = supabase.table("activity_details").select("activity_id").eq("user_id", USER_ID) \
+            .in_("activity_id", [r["id"] for r in cycling]).not_.is_("series", "null").execute().data or []
+    except Exception as e:
+        print(f"⚠️ No se pudo comprobar qué series existen: {e}")
+        have = []
+    done = {r["activity_id"] for r in have}
+    stored = sum(store_activity_series(garmin, supabase, r["id"], r["external_id"]) for r in cycling if r["id"] not in done)
+    if stored:
+        print(f"✅ {stored} serie(s) de actividad guardada(s).")
 
 
 def save_strength_exercises(supabase, date_str, activities, upsert_result):
@@ -471,7 +520,7 @@ def sync_day(garmin, supabase, target_date_str):
 
     # Sincronizar con Supabase (nunca debe bloquear al llamador)
     save_daily_metrics(supabase, target_date_str, sleep_score, sleep_duration_minutes, stress_avg, hrv_avg, rhr, bb_max, bb_min)
-    save_activities(supabase, target_date_str, activities)
+    save_activities(supabase, target_date_str, activities, garmin=garmin)
     fatigue = calculate_fatigue_index(supabase, target_date_str, today_hrv_ms=hrv_avg)
     save_garmin_ftp(garmin, supabase, target_date_str)
     save_garmin_vo2max(garmin, supabase, target_date_str)
