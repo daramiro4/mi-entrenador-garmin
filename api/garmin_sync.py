@@ -16,7 +16,7 @@ from supabase import create_client
 # raíz del repo en sys.path; las funciones Vercel (api/sync_now.py) añaden api/ a
 # sys.path e importan `garmin_sync` suelto.
 try:
-    from api.garmin_extract import extract_hrv_ms, extract_stress_avg, non_null_fields
+    from api.garmin_extract import describe_shape, extract_hrv_ms, extract_stress_avg, non_null_fields
     from api.garmin_strength_sets import extract_exercise_rows
     from api.recovery_signals import RESTING_HR_BASELINE_DAYS, SLEEP_RECENT_NIGHTS, recovery_notes
     from api.garmin_ftp import extract_cycling_ftp
@@ -24,7 +24,7 @@ try:
     from api.acwr import compute_acwr
     from api.activity_series import extract_series
 except ImportError:
-    from garmin_extract import extract_hrv_ms, extract_stress_avg, non_null_fields
+    from garmin_extract import describe_shape, extract_hrv_ms, extract_stress_avg, non_null_fields
     from garmin_strength_sets import extract_exercise_rows
     from recovery_signals import RESTING_HR_BASELINE_DAYS, SLEEP_RECENT_NIGHTS, recovery_notes
     from garmin_ftp import extract_cycling_ftp
@@ -495,7 +495,13 @@ def sync_day(garmin, supabase, target_date_str):
     sleep_duration_minutes = round(sleep_time_seconds / 60) if sleep_time_seconds else None
 
     stress_avg = extract_stress_avg(stress_data)
-    hrv_avg = extract_hrv_ms(hrv_data)
+    hrv_avg = extract_hrv_ms(hrv_data, sleep_data)
+    if hrv_avg is None:
+        # Diagnóstico: solo la estructura (claves y tipos), nunca los valores.
+        print(f"⚠️ Sin VFC para {target_date_str}. get_hrv_data: {describe_shape(hrv_data)}")
+        sleep_dict = sleep_data if isinstance(sleep_data, dict) else {}
+        hrv_keys = sorted(k for k in sleep_dict if "hrv" in k.lower())
+        print(f"⚠️ Claves de VFC en get_sleep_data: {hrv_keys or 'ninguna'}")
     # Los valores que se devuelven al llamador (prompt de Gemini en main.py) usan
     # 'No data' para lo que falta, como antes; a Supabase solo llegan números.
     stress_avg = stress_avg if stress_avg is not None else 'No data'
