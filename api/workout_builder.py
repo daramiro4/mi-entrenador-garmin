@@ -100,6 +100,27 @@ HR_Z2_SPICE_WORK_ZONE = 4
 HR_Z2_SPICE_EASY_SECONDS = 180
 
 
+# --- Sesión del plan hecha en spinning, por pulso (sin potenciómetro; ajustable) ---
+# Z2: la misma duración que la sesión del plan, en Z2 de pulso, con el picante en versión de pulso (3×2' en
+# Z4, centrado) si cabe. Calidad: 4×4' en Z4 (el pulso tarda 60-90 s en subir: con 2' no llegaría a Z4).
+SPIN_Z2_ZONE = 2
+SPIN_Z2_SPICE_REPS = 3
+SPIN_Z2_SPICE_WORK_SECONDS = 120
+SPIN_Z2_SPICE_WORK_ZONE = 4
+SPIN_Z2_SPICE_EASY_SECONDS = 180
+SPIN_Z2_SPICE_MIN_FLAT_SECONDS = 600  # Z2 plana mínima fuera del bloque de picante (antes + después)
+SPIN_Z2_MIN_MINUTES = 15
+SPIN_Z2_MAX_MINUTES = 180
+SPIN_QUALITY_WARMUP_SECONDS = 600
+SPIN_QUALITY_WORK_SECONDS = 240
+SPIN_QUALITY_EASY_SECONDS = 180
+SPIN_QUALITY_REPS = 4
+SPIN_QUALITY_COOLDOWN_SECONDS = 300
+SPIN_QUALITY_WORK_ZONE = 4
+SPIN_QUALITY_EASY_ZONE = 2
+SPIN_KINDS = ("z2", "quality")
+
+
 # Test de rampa (rodillo, modo ERG): escalones de 1 min que suben hasta el fallo; FTP ~= 75 % del mejor minuto
 # completo. El FTP del usuario solo sirve para dimensionar la rampa (arranque ~45 %, ~7 % FTP por minuto,
 # techo ~160 %); el resultado del test no depende de él.
@@ -414,6 +435,63 @@ def build_hr_workout(variant, date_str, spice=False):
         return _hr_workout(f"Extra gym intervalos {date_str}", steps, total_seconds)
 
     raise ValueError(f"variante de sesión extra no soportada: {variant}")
+
+
+def _hr_repeat(step_order, reps, work_seconds, work_zone, easy_seconds, easy_zone):
+    return {
+        "type": "RepeatGroupDTO",
+        "stepOrder": step_order,
+        "stepType": STEP_TYPE_REPEAT,
+        "numberOfIterations": reps,
+        "workoutSteps": [
+            _hr_step(1, STEP_TYPE_INTERVAL, work_seconds, work_zone),
+            _hr_step(2, STEP_TYPE_RECOVERY, easy_seconds, easy_zone),
+        ],
+        "endCondition": END_CONDITION_ITERATIONS,
+        "endConditionValue": float(reps),
+    }
+
+
+def build_spinning_workout(kind, date_str, duration_minutes=None, spice=True):
+    """Sesión del plan (z2 o calidad) para hacerla en una bici de spinning, dirigida por pulso. El test de
+    rampa no se convierte: sin potencia no mide nada (lo filtra mi-entrenador-web)."""
+    if kind == "z2":
+        if not isinstance(duration_minutes, (int, float)) or isinstance(duration_minutes, bool):
+            raise ValueError("la Z2 en spinning necesita duration_minutes")
+        minutes = max(SPIN_Z2_MIN_MINUTES, min(SPIN_Z2_MAX_MINUTES, round(duration_minutes)))
+        total = minutes * 60
+        block = SPIN_Z2_SPICE_REPS * (SPIN_Z2_SPICE_WORK_SECONDS + SPIN_Z2_SPICE_EASY_SECONDS)
+        flat = total - block
+        if spice and flat >= SPIN_Z2_SPICE_MIN_FLAT_SECONDS:
+            lead = (flat // 2) // 60 * 60  # el bloque, centrado (a minuto entero)
+            steps = [
+                _hr_step(1, STEP_TYPE_INTERVAL, lead, SPIN_Z2_ZONE),
+                _hr_repeat(
+                    2, SPIN_Z2_SPICE_REPS, SPIN_Z2_SPICE_WORK_SECONDS, SPIN_Z2_SPICE_WORK_ZONE,
+                    SPIN_Z2_SPICE_EASY_SECONDS, SPIN_Z2_ZONE,
+                ),
+                _hr_step(3, STEP_TYPE_INTERVAL, flat - lead, SPIN_Z2_ZONE),
+            ]
+            return _hr_workout(f"Spinning Z2 + picante {date_str}", steps, total)
+        return _hr_workout(f"Spinning Z2 {date_str}", [_hr_step(1, STEP_TYPE_INTERVAL, total, SPIN_Z2_ZONE)], total)
+
+    if kind == "quality":
+        steps = [
+            _hr_step(1, STEP_TYPE_WARMUP, SPIN_QUALITY_WARMUP_SECONDS, SPIN_Z2_ZONE),
+            _hr_repeat(
+                2, SPIN_QUALITY_REPS, SPIN_QUALITY_WORK_SECONDS, SPIN_QUALITY_WORK_ZONE,
+                SPIN_QUALITY_EASY_SECONDS, SPIN_QUALITY_EASY_ZONE,
+            ),
+            _hr_step(3, STEP_TYPE_COOLDOWN, SPIN_QUALITY_COOLDOWN_SECONDS, 1),
+        ]
+        total = (
+            SPIN_QUALITY_WARMUP_SECONDS
+            + SPIN_QUALITY_REPS * (SPIN_QUALITY_WORK_SECONDS + SPIN_QUALITY_EASY_SECONDS)
+            + SPIN_QUALITY_COOLDOWN_SECONDS
+        )
+        return _hr_workout(f"Spinning calidad {date_str}", steps, total)
+
+    raise ValueError(f"tipo de sesión no soportado en spinning: {kind}")
 
 
 _STEP_TYPE_LABEL = {
