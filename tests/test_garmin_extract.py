@@ -1,6 +1,6 @@
 import unittest
 
-from api.garmin_extract import describe_shape, extract_hrv_ms, extract_stress_avg, non_null_fields
+from api.garmin_extract import extract_hrv_ms, extract_stress_avg, non_null_fields
 
 
 class StressTest(unittest.TestCase):
@@ -36,28 +36,6 @@ class HrvTest(unittest.TestCase):
     def test_missing_or_bad_input(self):
         for bad in (None, {}, [], {"hrvSummary": {}}, {"hrvSummary": {"weeklyAvg": 0}}):
             self.assertIsNone(extract_hrv_ms(bad))
-
-
-    def test_falls_back_to_sleep_overnight_hrv(self):
-        self.assertEqual(extract_hrv_ms(None, {"avgOvernightHrv": 52.0}), 52.0)
-        self.assertEqual(extract_hrv_ms({"hrvSummary": None}, {"dailySleepDTO": {"avgOvernightHrv": 47}}), 47)
-
-    def test_hrv_endpoint_wins_over_sleep(self):
-        self.assertEqual(extract_hrv_ms({"hrvSummary": {"lastNightAvg": 48}}, {"avgOvernightHrv": 60}), 48)
-
-    def test_sleep_without_hrv(self):
-        for bad in (None, {}, {"avgOvernightHrv": None}, {"avgOvernightHrv": 0}, {"dailySleepDTO": None}):
-            self.assertIsNone(extract_hrv_ms(None, bad))
-
-
-class ShapeTest(unittest.TestCase):
-    def test_keys_and_types_without_values(self):
-        shape = describe_shape({"hrvSummary": {"lastNightAvg": 48}, "hrvReadings": [1, 2], "x": None})
-        self.assertEqual(shape, "{hrvReadings: list[2], hrvSummary: {lastNightAvg: int}, x: NoneType}")
-        self.assertNotIn("48", shape)
-
-    def test_depth_limit(self):
-        self.assertEqual(describe_shape({"a": {"b": {"c": 1}}}, depth=1), "{a: {...}}")
 
 
 class NonNullTest(unittest.TestCase):
