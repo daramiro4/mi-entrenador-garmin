@@ -46,6 +46,38 @@ class QualityTest(unittest.TestCase):
         self.assertEqual(group["numberOfIterations"], QUALITY_MAX_REPS)
         self.assertEqual(group["workoutSteps"][0]["endConditionValue"], 120)
 
+    def test_lap_start_waits_for_lap_before_each_interval(self):
+        plain = build_cycling_workout("quality", 215, "2026-12-10", planned_tss=60)
+        w = build_cycling_workout("quality", 215, "2026-12-10", planned_tss=60, lap_start=True)
+        self.assertEqual(w["workoutName"], "Calidad carretera 2026-12-10")
+        group = _flat(w)[1]
+        self.assertEqual(group["numberOfIterations"], _flat(plain)[1]["numberOfIterations"])
+        wait, interval, recovery = group["workoutSteps"]
+        self.assertEqual(wait["endCondition"]["conditionTypeKey"], "lap.button")
+        self.assertNotIn("endConditionValue", wait)
+        self.assertEqual([st["stepOrder"] for st in group["workoutSteps"]], [1, 2, 3])
+        self.assertEqual(interval["endConditionValue"], 120)
+        self.assertEqual(recovery["endConditionValue"], 180)
+        self.assertEqual(w["estimatedDurationInSecs"], plain["estimatedDurationInSecs"])
+
+    def test_lap_start_preview(self):
+        w = build_cycling_workout("quality", 215, "2026-12-10", planned_tss=60, lap_start=True)
+        steps = summarize_workout(w)["steps"]
+        self.assertTrue(steps[1]["until_lap"])
+        self.assertEqual(steps[1]["duration_minutes"], 0)
+        self.assertTrue(steps[1]["label"].startswith("Hasta pulsar Lap"))
+        self.assertNotIn("until_lap", steps[2])
+
+    def test_lap_start_ignored_for_z2_and_ramp(self):
+        self.assertEqual(
+            build_cycling_workout("z2", 200, "2026-12-01", duration_minutes=60, lap_start=True),
+            build_cycling_workout("z2", 200, "2026-12-01", duration_minutes=60),
+        )
+        self.assertEqual(
+            build_cycling_workout("quality", 250, "2026-12-03", ramp_test=True, lap_start=True),
+            build_cycling_workout("quality", 250, "2026-12-03", ramp_test=True),
+        )
+
 
 class HrSpiceTest(unittest.TestCase):
     def test_hr_z2_is_plain_by_default(self):

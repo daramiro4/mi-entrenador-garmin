@@ -70,6 +70,7 @@ class handler(BaseHTTPRequestHandler):
         ftp_watts = body.get("ftp_watts")
         preview = bool(body.get("preview"))
         ramp_test = bool(body.get("ramp_test"))
+        lap_start = bool(body.get("lap_start"))
 
         if session_type == EXTRA_HR_SESSION_TYPE:
             variant = body.get("variant")
@@ -117,6 +118,7 @@ class handler(BaseHTTPRequestHandler):
                 planned_tss=planned_tss if has_tss else None,
                 duration_minutes=duration_minutes if has_duration else None,
                 ramp_test=ramp_test,
+                lap_start=lap_start,
             ),
             date_str,
             preview,

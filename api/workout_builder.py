@@ -31,6 +31,13 @@ END_CONDITION_TIME = {
     "displayOrder": 2,
     "displayable": True,
 }
+# ConditionType.LAP_BUTTON = 1 en garminconnect/workout.py (v0.3.16): el paso dura hasta que se pulsa Lap.
+END_CONDITION_LAP_BUTTON = {
+    "conditionTypeId": 1,
+    "conditionTypeKey": "lap.button",
+    "displayOrder": 1,
+    "displayable": True,
+}
 END_CONDITION_ITERATIONS = {
     "conditionTypeId": 7,
     "conditionTypeKey": "iterations",
@@ -214,7 +221,14 @@ def _build_z2_workout(ftp_watts, date_str, planned_tss=None, duration_minutes=No
     }
 
 
-def _build_quality_workout(planned_tss, ftp_watts, date_str):
+# Texto que el Edge muestra en el paso de espera de la calidad en carretera (lap_start).
+LAP_WAIT_DESCRIPTION = "Rueda suave. Pulsa Lap cuando el terreno permita la serie."
+
+
+def _build_quality_workout(planned_tss, ftp_watts, date_str, lap_start=False):
+    """Con `lap_start` (calidad en carretera) cada serie va precedida de un paso de espera en Z1-Z2 que solo
+    termina al pulsar Lap: así la serie empieza cuando el terreno lo permite, no a mitad de una bajada. La
+    recuperación de 3' sigue siendo fija; la espera se suma a ella."""
     warmup_cooldown_tss = 2 * _tss_for_block(QUALITY_WARMUP_SECONDS, QUALITY_WARMUP_COOLDOWN_IF)
     pair_tss = _tss_for_block(QUALITY_INTERVAL_SECONDS, QUALITY_INTERVAL_IF) + _tss_for_block(
         QUALITY_RECOVERY_SECONDS, QUALITY_RECOVERY_IF
@@ -256,12 +270,28 @@ def _build_quality_workout(planned_tss, ftp_watts, date_str):
         "targetValueTwo": recovery_zone["targetValueTwo"],
     }
 
+    rep_steps = [interval_step, recovery_step]
+    if lap_start:
+        wait_step = {
+            "type": "ExecutableStepDTO",
+            "stepOrder": 1,
+            "stepType": STEP_TYPE_RECOVERY,
+            "description": LAP_WAIT_DESCRIPTION,
+            "endCondition": END_CONDITION_LAP_BUTTON,
+            "targetType": recovery_zone["targetType"],
+            "targetValueOne": recovery_zone["targetValueOne"],
+            "targetValueTwo": recovery_zone["targetValueTwo"],
+        }
+        interval_step["stepOrder"] = 2
+        recovery_step["stepOrder"] = 3
+        rep_steps = [wait_step, interval_step, recovery_step]
+
     repeat_group = {
         "type": "RepeatGroupDTO",
         "stepOrder": 2,
         "stepType": STEP_TYPE_REPEAT,
         "numberOfIterations": reps,
-        "workoutSteps": [interval_step, recovery_step],
+        "workoutSteps": rep_steps,
         "endCondition": END_CONDITION_ITERATIONS,
         "endConditionValue": float(reps),
     }
@@ -282,7 +312,7 @@ def _build_quality_workout(planned_tss, ftp_watts, date_str):
     )
 
     return {
-        "workoutName": f"Calidad {date_str}",
+        "workoutName": f"Calidad carretera {date_str}" if lap_start else f"Calidad {date_str}",
         "sportType": SPORT_TYPE_CYCLING,
         "estimatedDurationInSecs": total_seconds,
         "workoutSegments": [
@@ -337,8 +367,11 @@ def _build_ramp_test_workout(ftp_watts, date_str):
     }
 
 
-def build_cycling_workout(session_type, ftp_watts, date_str, planned_tss=None, duration_minutes=None, ramp_test=False):
-    """Construye el JSON de un workout de ciclismo para Garmin Connect."""
+def build_cycling_workout(
+    session_type, ftp_watts, date_str, planned_tss=None, duration_minutes=None, ramp_test=False, lap_start=False
+):
+    """Construye el JSON de un workout de ciclismo para Garmin Connect. `lap_start` solo afecta a la calidad
+    (no al test de rampa ni a la Z2): cada serie empieza al pulsar Lap."""
     if ramp_test:
         if session_type != "quality":
             raise ValueError("el test de rampa es una sesión quality")
@@ -348,7 +381,7 @@ def build_cycling_workout(session_type, ftp_watts, date_str, planned_tss=None, d
     if session_type == "quality":
         if planned_tss is None:
             raise ValueError("quality requiere planned_tss (no soporta duración fija)")
-        return _build_quality_workout(planned_tss, ftp_watts, date_str)
+        return _build_quality_workout(planned_tss, ftp_watts, date_str, lap_start=lap_start)
     raise ValueError(f"session_type no soportado para envío a Garmin: {session_type}")
 
 
@@ -507,10 +540,14 @@ def _summarize_step(step, reps):
     if reps > 1:
         label = f"{label} x{reps}"
 
-    entry = {
-        "label": label,
-        "duration_minutes": round(step["endConditionValue"] / 60, 2),
-    }
+    if step.get("endCondition", {}).get("conditionTypeId") == END_CONDITION_LAP_BUTTON["conditionTypeId"]:
+        label = f"Hasta pulsar Lap x{reps}" if reps > 1 else "Hasta pulsar Lap"
+        entry = {"label": label, "duration_minutes": 0, "until_lap": True}
+    else:
+        entry = {
+            "label": label,
+            "duration_minutes": round(step["endConditionValue"] / 60, 2),
+        }
     if step.get("targetType", {}).get("workoutTargetTypeId") == TARGET_POWER_ZONE["workoutTargetTypeId"]:
         entry["target_low_watts"] = step["targetValueOne"]
         entry["target_high_watts"] = step["targetValueTwo"]
