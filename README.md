@@ -36,10 +36,17 @@ demanda -- la usa el botón "Enviar a Garmin" del dashboard de
 y **no** comparte proceso ni sesión con el cron: cada invocación hace su
 propio login nativo con `GARMIN_EMAIL`/`GARMIN_PASSWORD`, igual que `main.py`.
 
-- `POST /api/send_workout` — body `{date, session_type, planned_tss, ftp_watts}`,
-  header `Authorization: Bearer <GARMIN_SEND_SECRET>`. Solo soporta
-  `session_type` `z2`/`quality` (son los únicos con contenido de potencia
-  traducible a un workout de Garmin). Sube el workout con
+- `POST /api/send_workout` — body `{date, session_type, modality, planned_tss | duration_minutes | ramp_test, ftp_watts, max_minutes, preview}`,
+  header `Authorization: Bearer <GARMIN_SEND_SECRET>`. Sesiones del plan
+  `z2`/`quality`; `modality` es obligatoria (`rodillo` | `gimnasio` | `calle`,
+  400 si falta o no vale): rodillo = potencia y todo por tiempo con tope
+  `max_minutes` (60 por defecto, avisa en `warnings` si recorta); gimnasio =
+  pulso por zonas, series de `MAX_SERIE_GIMNASIO_MIN` (8′) como máximo, sin
+  FTP; calle = potencia, los descansos terminan al pulsar LAP. El test de
+  rampa solo en rodillo. Con `preview: true` devuelve los pasos (nombre,
+  detalle, zona, fin por tiempo o LAP), `chips`, `warnings` y `note` sin tocar
+  Garmin. Aparte, `session_type: "extra_hr"` + `variant` (bici extra por
+  pulso, sin modalidad). Sube el workout con
   `garmin.upload_workout()` y lo programa en `date` con `garmin.schedule_workout()`
   -- el reloj lo sincroniza en su siguiente sync normal con Garmin Connect.
 - `workout_builder.py` es una función pura (sin red, sin `garminconnect`) que

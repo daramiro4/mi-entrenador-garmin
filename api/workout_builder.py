@@ -107,27 +107,6 @@ HR_Z2_SPICE_WORK_ZONE = 4
 HR_Z2_SPICE_EASY_SECONDS = 180
 
 
-# --- Sesión del plan hecha en spinning, por pulso (sin potenciómetro; ajustable) ---
-# Z2: la misma duración que la sesión del plan, en Z2 de pulso, con el picante en versión de pulso (3×2' en
-# Z4, centrado) si cabe. Calidad: 4×4' en Z4 (el pulso tarda 60-90 s en subir: con 2' no llegaría a Z4).
-SPIN_Z2_ZONE = 2
-SPIN_Z2_SPICE_REPS = 3
-SPIN_Z2_SPICE_WORK_SECONDS = 120
-SPIN_Z2_SPICE_WORK_ZONE = 4
-SPIN_Z2_SPICE_EASY_SECONDS = 180
-SPIN_Z2_SPICE_MIN_FLAT_SECONDS = 600  # Z2 plana mínima fuera del bloque de picante (antes + después)
-SPIN_Z2_MIN_MINUTES = 15
-SPIN_Z2_MAX_MINUTES = 180
-SPIN_QUALITY_WARMUP_SECONDS = 600
-SPIN_QUALITY_WORK_SECONDS = 240
-SPIN_QUALITY_EASY_SECONDS = 180
-SPIN_QUALITY_REPS = 4
-SPIN_QUALITY_COOLDOWN_SECONDS = 300
-SPIN_QUALITY_WORK_ZONE = 4
-SPIN_QUALITY_EASY_ZONE = 2
-SPIN_KINDS = ("z2", "quality")
-
-
 # Test de rampa (rodillo, modo ERG): escalones de 1 min que suben hasta el fallo; FTP ~= 75 % del mejor minuto
 # completo. El FTP del usuario solo sirve para dimensionar la rampa (arranque ~45 %, ~7 % FTP por minuto,
 # techo ~160 %); el resultado del test no depende de él.
@@ -221,20 +200,17 @@ def _build_z2_workout(ftp_watts, date_str, planned_tss=None, duration_minutes=No
     }
 
 
-# Texto que el Edge muestra en el paso de espera de la calidad en carretera (lap_start).
-LAP_WAIT_DESCRIPTION = "Rueda suave. Pulsa Lap cuando el terreno permita la serie."
-
-
-def _build_quality_workout(planned_tss, ftp_watts, date_str, lap_start=False):
-    """Con `lap_start` (calidad en carretera) cada serie va precedida de un paso de espera en Z1-Z2 que solo
-    termina al pulsar Lap: así la serie empieza cuando el terreno lo permite, no a mitad de una bajada. La
-    recuperación de 3' sigue siendo fija; la espera se suma a ella."""
+def _quality_reps(planned_tss):
     warmup_cooldown_tss = 2 * _tss_for_block(QUALITY_WARMUP_SECONDS, QUALITY_WARMUP_COOLDOWN_IF)
     pair_tss = _tss_for_block(QUALITY_INTERVAL_SECONDS, QUALITY_INTERVAL_IF) + _tss_for_block(
         QUALITY_RECOVERY_SECONDS, QUALITY_RECOVERY_IF
     )
     reps = round((planned_tss - warmup_cooldown_tss) / pair_tss) if pair_tss > 0 else QUALITY_MIN_REPS
-    reps = max(QUALITY_MIN_REPS, min(QUALITY_MAX_REPS, reps))
+    return max(QUALITY_MIN_REPS, min(QUALITY_MAX_REPS, reps))
+
+
+def _build_quality_workout(planned_tss, ftp_watts, date_str):
+    reps = _quality_reps(planned_tss)
 
     interval_zone = _power_zone_target(ftp_watts, QUALITY_INTERVAL_LOW_PCT, QUALITY_INTERVAL_HIGH_PCT)
     recovery_zone = _power_zone_target(ftp_watts, QUALITY_RECOVERY_LOW_PCT, QUALITY_RECOVERY_HIGH_PCT)
@@ -271,20 +247,6 @@ def _build_quality_workout(planned_tss, ftp_watts, date_str, lap_start=False):
     }
 
     rep_steps = [interval_step, recovery_step]
-    if lap_start:
-        wait_step = {
-            "type": "ExecutableStepDTO",
-            "stepOrder": 1,
-            "stepType": STEP_TYPE_RECOVERY,
-            "description": LAP_WAIT_DESCRIPTION,
-            "endCondition": END_CONDITION_LAP_BUTTON,
-            "targetType": recovery_zone["targetType"],
-            "targetValueOne": recovery_zone["targetValueOne"],
-            "targetValueTwo": recovery_zone["targetValueTwo"],
-        }
-        interval_step["stepOrder"] = 2
-        recovery_step["stepOrder"] = 3
-        rep_steps = [wait_step, interval_step, recovery_step]
 
     repeat_group = {
         "type": "RepeatGroupDTO",
@@ -312,7 +274,7 @@ def _build_quality_workout(planned_tss, ftp_watts, date_str, lap_start=False):
     )
 
     return {
-        "workoutName": f"Calidad carretera {date_str}" if lap_start else f"Calidad {date_str}",
+        "workoutName": f"Calidad {date_str}",
         "sportType": SPORT_TYPE_CYCLING,
         "estimatedDurationInSecs": total_seconds,
         "workoutSegments": [
@@ -367,11 +329,9 @@ def _build_ramp_test_workout(ftp_watts, date_str):
     }
 
 
-def build_cycling_workout(
-    session_type, ftp_watts, date_str, planned_tss=None, duration_minutes=None, ramp_test=False, lap_start=False
-):
-    """Construye el JSON de un workout de ciclismo para Garmin Connect. `lap_start` solo afecta a la calidad
-    (no al test de rampa ni a la Z2): cada serie empieza al pulsar Lap."""
+def build_cycling_workout(session_type, ftp_watts, date_str, planned_tss=None, duration_minutes=None, ramp_test=False):
+    """Construye el JSON de un workout de ciclismo (por potencia, todo por tiempo) para Garmin Connect. Es la
+    base de la modalidad rodillo (build_plan_workout)."""
     if ramp_test:
         if session_type != "quality":
             raise ValueError("el test de rampa es una sesión quality")
@@ -381,7 +341,7 @@ def build_cycling_workout(
     if session_type == "quality":
         if planned_tss is None:
             raise ValueError("quality requiere planned_tss (no soporta duración fija)")
-        return _build_quality_workout(planned_tss, ftp_watts, date_str, lap_start=lap_start)
+        return _build_quality_workout(planned_tss, ftp_watts, date_str)
     raise ValueError(f"session_type no soportado para envío a Garmin: {session_type}")
 
 
@@ -485,48 +445,6 @@ def _hr_repeat(step_order, reps, work_seconds, work_zone, easy_seconds, easy_zon
     }
 
 
-def build_spinning_workout(kind, date_str, duration_minutes=None, spice=True):
-    """Sesión del plan (z2 o calidad) para hacerla en una bici de spinning, dirigida por pulso. El test de
-    rampa no se convierte: sin potencia no mide nada (lo filtra mi-entrenador-web)."""
-    if kind == "z2":
-        if not isinstance(duration_minutes, (int, float)) or isinstance(duration_minutes, bool):
-            raise ValueError("la Z2 en spinning necesita duration_minutes")
-        minutes = max(SPIN_Z2_MIN_MINUTES, min(SPIN_Z2_MAX_MINUTES, round(duration_minutes)))
-        total = minutes * 60
-        block = SPIN_Z2_SPICE_REPS * (SPIN_Z2_SPICE_WORK_SECONDS + SPIN_Z2_SPICE_EASY_SECONDS)
-        flat = total - block
-        if spice and flat >= SPIN_Z2_SPICE_MIN_FLAT_SECONDS:
-            lead = (flat // 2) // 60 * 60  # el bloque, centrado (a minuto entero)
-            steps = [
-                _hr_step(1, STEP_TYPE_INTERVAL, lead, SPIN_Z2_ZONE),
-                _hr_repeat(
-                    2, SPIN_Z2_SPICE_REPS, SPIN_Z2_SPICE_WORK_SECONDS, SPIN_Z2_SPICE_WORK_ZONE,
-                    SPIN_Z2_SPICE_EASY_SECONDS, SPIN_Z2_ZONE,
-                ),
-                _hr_step(3, STEP_TYPE_INTERVAL, flat - lead, SPIN_Z2_ZONE),
-            ]
-            return _hr_workout(f"Spinning Z2 + picante {date_str}", steps, total)
-        return _hr_workout(f"Spinning Z2 {date_str}", [_hr_step(1, STEP_TYPE_INTERVAL, total, SPIN_Z2_ZONE)], total)
-
-    if kind == "quality":
-        steps = [
-            _hr_step(1, STEP_TYPE_WARMUP, SPIN_QUALITY_WARMUP_SECONDS, SPIN_Z2_ZONE),
-            _hr_repeat(
-                2, SPIN_QUALITY_REPS, SPIN_QUALITY_WORK_SECONDS, SPIN_QUALITY_WORK_ZONE,
-                SPIN_QUALITY_EASY_SECONDS, SPIN_QUALITY_EASY_ZONE,
-            ),
-            _hr_step(3, STEP_TYPE_COOLDOWN, SPIN_QUALITY_COOLDOWN_SECONDS, 1),
-        ]
-        total = (
-            SPIN_QUALITY_WARMUP_SECONDS
-            + SPIN_QUALITY_REPS * (SPIN_QUALITY_WORK_SECONDS + SPIN_QUALITY_EASY_SECONDS)
-            + SPIN_QUALITY_COOLDOWN_SECONDS
-        )
-        return _hr_workout(f"Spinning calidad {date_str}", steps, total)
-
-    raise ValueError(f"tipo de sesión no soportado en spinning: {kind}")
-
-
 _STEP_TYPE_LABEL = {
     STEP_TYPE_WARMUP["stepTypeId"]: "Calentamiento",
     STEP_TYPE_COOLDOWN["stepTypeId"]: "Enfriamiento",
@@ -574,4 +492,459 @@ def summarize_workout(workout_json):
         "workout_name": workout_json["workoutName"],
         "estimated_duration_minutes": round(workout_json["estimatedDurationInSecs"] / 60),
         "steps": steps,
+    }
+
+
+# =====================================================================================================
+# Modalidades: la misma sesión del plan (z2, calidad o test de rampa) adaptada a dónde se va a hacer.
+# mi-entrenador-web pregunta la modalidad en cada envío; aquí no hay valor por defecto.
+#
+# - rodillo: potencia, todo por tiempo (sin LAP), tope de duración (60' por defecto). Picante 4×30" en Z2.
+# - gimnasio (spinning sin potenciómetro): pulso por zonas de Garmin, nada de potencia. El picante de 30"
+#   no sirve (el pulso no reacciona tan rápido): series de pulso de MAX_SERIE_GIMNASIO_MIN como máximo con
+#   2' de recuperación en Z1.
+# - calle: potencia; los descansos entre series terminan al pulsar LAP (la serie empieza cuando el terreno
+#   lo permite); las series y todo lo demás, por tiempo. Sin tope de duración.
+#
+# Cada paso lleva una clave privada `_preview` (nombre, detalle, zona) para la vista previa; se quita con
+# strip_private() antes de subir el workout a Garmin.
+# =====================================================================================================
+
+MODALITIES = ("rodillo", "gimnasio", "calle")
+
+# La única constante de la duración máxima de una serie en el gimnasio (minutos).
+MAX_SERIE_GIMNASIO_MIN = 8
+GYM_RECOVERY_SECONDS = 120
+GYM_RECOVERY_ZONE = 1
+GYM_WARMUP_SECONDS = 600
+GYM_WARMUP_ZONE = 1
+GYM_MIN_COOLDOWN_SECONDS = 300
+GYM_COOLDOWN_ZONE = 1
+GYM_Z2_ZONE = 2
+GYM_Z2_MIN_MINUTES = 20
+GYM_Z2_MAX_MINUTES = 180
+GYM_QUALITY_WORK_SECONDS = 240  # 4': el pulso tarda 60-90" en subir, con 2' no llegaría a Z4
+GYM_QUALITY_WORK_ZONE = 4
+GYM_QUALITY_REPS = 4
+GYM_QUALITY_WARMUP_ZONE = 2
+
+DEFAULT_RODILLO_MAX_MINUTES = 60
+
+# Calle: duración orientativa de cada descanso que termina con LAP (solo para estimar la duración y
+# para el texto que ve el Edge).
+CALLE_Z2_REST_SECONDS = Z2_BURST_RECOVERY_SECONDS
+CALLE_QUALITY_REST_SECONDS = QUALITY_RECOVERY_SECONDS
+
+RAMP_TEST_ONLY_RODILLO = "El test de rampa solo se puede hacer en rodillo (modo ERG)."
+
+
+class PlanWorkoutError(ValueError):
+    """Error de validación con un mensaje que se puede mostrar al usuario."""
+
+
+def _fmt_min(seconds):
+    if seconds % 60 == 0:
+        return f"{seconds // 60}′"
+    if seconds < 60:
+        return f"{seconds}″"
+    return f"{seconds // 60}′{seconds % 60:02d}″"
+
+
+def _pct_range(low, high):
+    return f"{round(low * 100)}–{round(high * 100)} % FTP"
+
+
+def _with_preview(step, name, detail, zone):
+    step["_preview"] = {"name": name, "detail": detail, "zone": zone}
+    return step
+
+
+def _lap_step(step_order, step_type, zone, description):
+    step = {
+        "type": "ExecutableStepDTO",
+        "stepOrder": step_order,
+        "stepType": step_type,
+        "description": description,
+        "endCondition": END_CONDITION_LAP_BUTTON,
+    }
+    if zone is None:
+        step["targetType"] = TARGET_NO_TARGET
+    else:
+        step["targetType"] = zone["targetType"]
+        step["targetValueOne"] = zone["targetValueOne"]
+        step["targetValueTwo"] = zone["targetValueTwo"]
+    return step
+
+
+def _repeat(step_order, reps, steps):
+    return {
+        "type": "RepeatGroupDTO",
+        "stepOrder": step_order,
+        "stepType": STEP_TYPE_REPEAT,
+        "numberOfIterations": reps,
+        "workoutSteps": steps,
+        "endCondition": END_CONDITION_ITERATIONS,
+        "endConditionValue": float(reps),
+    }
+
+
+def _workout(name, steps, total_seconds):
+    return {
+        "workoutName": name,
+        "sportType": SPORT_TYPE_CYCLING,
+        "estimatedDurationInSecs": total_seconds,
+        "workoutSegments": [{"segmentOrder": 1, "sportType": SPORT_TYPE_CYCLING, "workoutSteps": steps}],
+    }
+
+
+def _z2_seconds(planned_tss, duration_minutes):
+    if duration_minutes is not None:
+        return max(600, round(duration_minutes * 60))
+    if planned_tss is None:
+        raise PlanWorkoutError("La Z2 necesita su TSS planificado o una duración.")
+    return max(600, round((planned_tss / (Z2_ASSUMED_IF**2 * 100)) * 3600))
+
+
+def _require_ftp(ftp_watts):
+    if not isinstance(ftp_watts, (int, float)) or isinstance(ftp_watts, bool) or ftp_watts <= 0:
+        raise PlanWorkoutError("Falta el FTP para calcular los vatios.")
+
+
+# ---------------------------------------------------------------- rodillo
+
+
+def _annotate_rodillo_z2(workout, ftp_watts):
+    zone_detail = _pct_range(Z2_LOW_PCT, Z2_HIGH_PCT)
+    steps = _flat_steps(workout)
+    if len(steps) == 1:
+        _with_preview(steps[0], "Z2 continuo", zone_detail, 2)
+        return
+    lead, group, tail = steps
+    burst, recovery = group["workoutSteps"]
+    reps = group["numberOfIterations"]
+    _with_preview(lead, "Z2 continuo", zone_detail, 2)
+    _with_preview(burst, "Picante", f"{reps} × 30″ a {_pct_range(Z2_BURST_LOW_PCT, Z2_BURST_HIGH_PCT)}", 6)
+    _with_preview(recovery, "Z2 entre picantes", f"{reps} × {_fmt_min(Z2_BURST_RECOVERY_SECONDS)} · {zone_detail}", 2)
+    _with_preview(tail, "Z2 continuo", zone_detail, 2)
+
+
+def _annotate_quality(workout):
+    warmup, group, cooldown = _flat_steps(workout)
+    reps = group["numberOfIterations"]
+    interval, recovery = group["workoutSteps"]
+    _with_preview(warmup, "Calentamiento", "Progresivo, sin objetivo", 1)
+    _with_preview(
+        interval, "Series", f"{reps} × {_fmt_min(QUALITY_INTERVAL_SECONDS)} a "
+        f"{_pct_range(QUALITY_INTERVAL_LOW_PCT, QUALITY_INTERVAL_HIGH_PCT)}", 5
+    )
+    _with_preview(
+        recovery, "Recuperación", f"{reps} × {_fmt_min(QUALITY_RECOVERY_SECONDS)} a "
+        f"{_pct_range(QUALITY_RECOVERY_LOW_PCT, QUALITY_RECOVERY_HIGH_PCT)}", 1
+    )
+    _with_preview(cooldown, "Enfriamiento", "Suave, sin objetivo", 1)
+
+
+def _build_rodillo(session_type, date_str, ftp_watts, planned_tss, duration_minutes, ramp_test, max_minutes):
+    _require_ftp(ftp_watts)
+    warnings = []
+    if ramp_test:
+        workout = _build_ramp_test_workout(ftp_watts, date_str)
+        steps = _flat_steps(workout)
+        _with_preview(steps[0], "Calentamiento", _pct_range(RAMP_WARMUP_LOW_PCT, RAMP_WARMUP_HIGH_PCT), 1)
+        ramp = steps[1:-1]
+        for step in ramp:
+            _with_preview(step, "Rampa", "Escalón de 1′ · modo ERG", 6)
+        _with_preview(steps[-1], "Enfriamiento", "Suave, sin objetivo", 1)
+        chips = ["ERG", "Escalones de 1′", f"≈ {round(workout['estimatedDurationInSecs'] / 60)} min"]
+        note = {"head": "Hasta el fallo.", "body": "Sube un escalón cada minuto en modo ERG; para cuando no puedas mantenerlo."}
+        return workout, chips, warnings, note
+
+    cap_seconds = max_minutes * 60
+    if session_type == "z2":
+        planned_seconds = _z2_seconds(planned_tss, duration_minutes)
+        seconds = planned_seconds
+        if planned_seconds > cap_seconds:
+            seconds = cap_seconds
+            warnings.append(
+                f"Se recorta a {max_minutes} min: la sesión dura {round(planned_seconds / 60)} min y el rodillo "
+                f"admite {max_minutes} como máximo."
+            )
+        workout = _build_z2_workout(ftp_watts, date_str, duration_minutes=seconds / 60)
+        _annotate_rodillo_z2(workout, ftp_watts)
+        note = {"head": "Por potencia.", "body": "Todo por tiempo, sin pulsar LAP. El picante va en mitad de la sesión."}
+    else:
+        if planned_tss is None:
+            raise PlanWorkoutError("La calidad necesita su TSS planificado.")
+        workout = _build_quality_workout(planned_tss, ftp_watts, date_str)
+        group = _flat_steps(workout)[1]
+        pair = QUALITY_INTERVAL_SECONDS + QUALITY_RECOVERY_SECONDS
+        while workout["estimatedDurationInSecs"] > cap_seconds and group["numberOfIterations"] > QUALITY_MIN_REPS:
+            group["numberOfIterations"] -= 1
+            group["endConditionValue"] = float(group["numberOfIterations"])
+            workout["estimatedDurationInSecs"] -= pair
+        if workout["estimatedDurationInSecs"] > cap_seconds:
+            warnings.append(
+                f"Dura {round(workout['estimatedDurationInSecs'] / 60)} min, más que tu máximo de {max_minutes} min en rodillo."
+            )
+        _annotate_quality(workout)
+        note = {"head": "Por potencia.", "body": "Todo por tiempo, sin pulsar LAP."}
+    total = round(workout["estimatedDurationInSecs"] / 60)
+    chips = ["Potencia", "Sin LAP", f"{max_minutes} min máx."]
+    if total < max_minutes:
+        chips[2] = f"{total} min"
+    return workout, chips, warnings, note
+
+
+# ---------------------------------------------------------------- gimnasio
+
+
+def _build_gimnasio(session_type, date_str, planned_tss, duration_minutes):
+    serie_seconds = MAX_SERIE_GIMNASIO_MIN * 60
+    if session_type == "z2":
+        minutes = max(GYM_Z2_MIN_MINUTES, min(GYM_Z2_MAX_MINUTES, round(_z2_seconds(planned_tss, duration_minutes) / 60)))
+        total = minutes * 60
+        # Cada serie lleva detrás su recuperación en Z1 (la última enlaza con el enfriamiento, también en Z1).
+        pair = serie_seconds + GYM_RECOVERY_SECONDS
+        series = max(1, (total - GYM_WARMUP_SECONDS - GYM_MIN_COOLDOWN_SECONDS) // pair)
+        cooldown = max(GYM_MIN_COOLDOWN_SECONDS, total - GYM_WARMUP_SECONDS - series * pair)
+        total = GYM_WARMUP_SECONDS + series * pair + cooldown
+        steps = [
+            _with_preview(_hr_step(1, STEP_TYPE_WARMUP, GYM_WARMUP_SECONDS, GYM_WARMUP_ZONE), "Calentamiento", "Z1 · por pulso", 1),
+            _repeat(
+                2,
+                series,
+                [
+                    _with_preview(
+                        _hr_step(1, STEP_TYPE_INTERVAL, serie_seconds, GYM_Z2_ZONE),
+                        "Series", f"{series} × {_fmt_min(serie_seconds)} · Z2 por pulso", 2,
+                    ),
+                    _with_preview(
+                        _hr_step(2, STEP_TYPE_RECOVERY, GYM_RECOVERY_SECONDS, GYM_RECOVERY_ZONE),
+                        "Recuperación", f"{series} × {_fmt_min(GYM_RECOVERY_SECONDS)} · Z1 por pulso", 1,
+                    ),
+                ],
+            ),
+            _with_preview(_hr_step(3, STEP_TYPE_COOLDOWN, cooldown, GYM_COOLDOWN_ZONE), "Enfriamiento", "Z1 · por pulso", 1),
+        ]
+        workout = _workout(f"Gimnasio Z2 {date_str}", steps, total)
+        note = {
+            "head": "Sin picante.",
+            "body": f"El pulso no reacciona en 30″: se sustituye por series de {MAX_SERIE_GIMNASIO_MIN}′ como máximo.",
+        }
+    else:
+        work = min(GYM_QUALITY_WORK_SECONDS, serie_seconds)
+        reps = GYM_QUALITY_REPS
+        steps = [
+            _with_preview(_hr_step(1, STEP_TYPE_WARMUP, GYM_WARMUP_SECONDS, GYM_QUALITY_WARMUP_ZONE), "Calentamiento", "Z2 · por pulso", 2),
+            _repeat(
+                2,
+                reps,
+                [
+                    _with_preview(
+                        _hr_step(1, STEP_TYPE_INTERVAL, work, GYM_QUALITY_WORK_ZONE),
+                        "Series", f"{reps} × {_fmt_min(work)} · Z{GYM_QUALITY_WORK_ZONE} por pulso", 4,
+                    ),
+                    _with_preview(
+                        _hr_step(2, STEP_TYPE_RECOVERY, GYM_RECOVERY_SECONDS, GYM_RECOVERY_ZONE),
+                        "Recuperación", f"{reps} × {_fmt_min(GYM_RECOVERY_SECONDS)} · Z1 por pulso", 1,
+                    ),
+                ],
+            ),
+            _with_preview(_hr_step(3, STEP_TYPE_COOLDOWN, GYM_MIN_COOLDOWN_SECONDS, GYM_COOLDOWN_ZONE), "Enfriamiento", "Z1 · por pulso", 1),
+        ]
+        total = GYM_WARMUP_SECONDS + reps * (work + GYM_RECOVERY_SECONDS) + GYM_MIN_COOLDOWN_SECONDS
+        workout = _workout(f"Gimnasio calidad {date_str}", steps, total)
+        note = {
+            "head": "Por pulso.",
+            "body": f"Series de {_fmt_min(work)} en Z{GYM_QUALITY_WORK_ZONE}: el pulso tarda 60-90″ en subir.",
+        }
+    chips = ["Pulso", f"Series ≤ {MAX_SERIE_GIMNASIO_MIN}′", f"{round(workout['estimatedDurationInSecs'] / 60)} min"]
+    return workout, chips, [], note
+
+
+# ---------------------------------------------------------------- calle
+
+
+def _build_calle(session_type, date_str, ftp_watts, planned_tss, duration_minutes):
+    _require_ftp(ftp_watts)
+    if session_type == "z2":
+        seconds = _z2_seconds(planned_tss, duration_minutes)
+        zone = _power_zone_target(ftp_watts, Z2_LOW_PCT, Z2_HIGH_PCT)
+        zone_detail = _pct_range(Z2_LOW_PCT, Z2_HIGH_PCT)
+        reps = Z2_BURST_REPS
+        spice_seconds = reps * (Z2_BURST_SECONDS + CALLE_Z2_REST_SECONDS)
+        flat = seconds - spice_seconds
+        if flat >= Z2_SPICE_MIN_FLAT_SECONDS:
+            lead = round(flat / 2)
+            burst_zone = _power_zone_target(ftp_watts, Z2_BURST_LOW_PCT, Z2_BURST_HIGH_PCT)
+            steps = [
+                _with_preview(_power_step(1, STEP_TYPE_INTERVAL, lead, zone), "Z2 continuo", zone_detail, 2),
+                _repeat(
+                    2,
+                    reps,
+                    [
+                        _with_preview(
+                            _lap_step(
+                                1, STEP_TYPE_RECOVERY, zone,
+                                f"Z2 unos {_fmt_min(CALLE_Z2_REST_SECONDS)}. Pulsa LAP cuando el terreno permita el arranque.",
+                            ),
+                            "Descansos", f"{reps} × Z2 · terminan con LAP", 2,
+                        ),
+                        _with_preview(
+                            _power_step(2, STEP_TYPE_INTERVAL, Z2_BURST_SECONDS, burst_zone),
+                            "Picante", f"{reps} × 30″ a {_pct_range(Z2_BURST_LOW_PCT, Z2_BURST_HIGH_PCT)}", 6,
+                        ),
+                    ],
+                ),
+                _with_preview(_power_step(3, STEP_TYPE_INTERVAL, flat - lead, zone), "Z2 continuo", zone_detail, 2),
+            ]
+        else:
+            steps = [_with_preview(_power_step(1, STEP_TYPE_INTERVAL, seconds, zone), "Z2 continuo", zone_detail, 2)]
+        workout = _workout(f"Z2 calle {date_str}", steps, seconds)
+    else:
+        if planned_tss is None:
+            raise PlanWorkoutError("La calidad necesita su TSS planificado.")
+        reps = _quality_reps(planned_tss)
+        interval_zone = _power_zone_target(ftp_watts, QUALITY_INTERVAL_LOW_PCT, QUALITY_INTERVAL_HIGH_PCT)
+        recovery_zone = _power_zone_target(ftp_watts, QUALITY_RECOVERY_LOW_PCT, QUALITY_RECOVERY_HIGH_PCT)
+        steps = [
+            _with_preview(
+                {
+                    "type": "ExecutableStepDTO",
+                    "stepOrder": 1,
+                    "stepType": STEP_TYPE_WARMUP,
+                    "endCondition": END_CONDITION_TIME,
+                    "endConditionValue": QUALITY_WARMUP_SECONDS,
+                    "targetType": TARGET_NO_TARGET,
+                },
+                "Calentamiento", "Progresivo, sin objetivo", 1,
+            ),
+            _repeat(
+                2,
+                reps,
+                [
+                    _with_preview(
+                        _lap_step(
+                            1, STEP_TYPE_RECOVERY, recovery_zone,
+                            f"Recupera unos {_fmt_min(CALLE_QUALITY_REST_SECONDS)}. Pulsa LAP cuando el terreno permita la serie.",
+                        ),
+                        "Descansos", f"{reps} × {_pct_range(QUALITY_RECOVERY_LOW_PCT, QUALITY_RECOVERY_HIGH_PCT)} · terminan con LAP", 1,
+                    ),
+                    _with_preview(
+                        _power_step(2, STEP_TYPE_INTERVAL, QUALITY_INTERVAL_SECONDS, interval_zone),
+                        "Series", f"{reps} × {_fmt_min(QUALITY_INTERVAL_SECONDS)} a "
+                        f"{_pct_range(QUALITY_INTERVAL_LOW_PCT, QUALITY_INTERVAL_HIGH_PCT)}", 5,
+                    ),
+                ],
+            ),
+            _with_preview(
+                {
+                    "type": "ExecutableStepDTO",
+                    "stepOrder": 3,
+                    "stepType": STEP_TYPE_COOLDOWN,
+                    "endCondition": END_CONDITION_TIME,
+                    "endConditionValue": QUALITY_COOLDOWN_SECONDS,
+                    "targetType": TARGET_NO_TARGET,
+                },
+                "Enfriamiento", "Suave, sin objetivo", 1,
+            ),
+        ]
+        total = (
+            QUALITY_WARMUP_SECONDS + reps * (CALLE_QUALITY_REST_SECONDS + QUALITY_INTERVAL_SECONDS) + QUALITY_COOLDOWN_SECONDS
+        )
+        workout = _workout(f"Calidad calle {date_str}", steps, total)
+    chips = ["Potencia", "LAP en descansos", f"≈ {round(workout['estimatedDurationInSecs'] / 60)} min"]
+    note = {"head": "Tú marcas el ritmo.", "body": "Al acabar cada descanso pulsa LAP en el Edge para empezar la serie."}
+    return workout, chips, [], note
+
+
+def build_plan_workout(
+    modality,
+    session_type,
+    date_str,
+    ftp_watts=None,
+    planned_tss=None,
+    duration_minutes=None,
+    ramp_test=False,
+    max_minutes=DEFAULT_RODILLO_MAX_MINUTES,
+):
+    """Sesión del plan adaptada a la modalidad. Devuelve (workout, chips, warnings, note). Lanza
+    PlanWorkoutError con un mensaje legible si la combinación no vale (p. ej. el test de rampa fuera del
+    rodillo)."""
+    if modality not in MODALITIES:
+        raise PlanWorkoutError("Modalidad no válida: elige rodillo, gimnasio o calle.")
+    if session_type not in ("z2", "quality"):
+        raise PlanWorkoutError(f"Tipo de sesión no soportado para envío a Garmin: {session_type}")
+    if ramp_test and session_type != "quality":
+        raise PlanWorkoutError("El test de rampa es una sesión de calidad.")
+    if ramp_test and modality != "rodillo":
+        raise PlanWorkoutError(RAMP_TEST_ONLY_RODILLO)
+    if modality == "rodillo":
+        return _build_rodillo(session_type, date_str, ftp_watts, planned_tss, duration_minutes, ramp_test, max_minutes)
+    if modality == "gimnasio":
+        return _build_gimnasio(session_type, date_str, planned_tss, duration_minutes)
+    return _build_calle(session_type, date_str, ftp_watts, planned_tss, duration_minutes)
+
+
+def _flat_steps(workout):
+    return workout["workoutSegments"][0]["workoutSteps"]
+
+
+def strip_private(value):
+    """Copia del workout sin las claves privadas (`_preview`): lo que se sube a Garmin."""
+    if isinstance(value, dict):
+        return {k: strip_private(v) for k, v in value.items() if not k.startswith("_")}
+    if isinstance(value, list):
+        return [strip_private(v) for v in value]
+    return value
+
+
+def summarize_plan_workout(workout, modality, chips, warnings, note):
+    """Vista previa de una sesión del plan: una fila por paso (agrupando las repeticiones) con nombre,
+    detalle, duración total o fin por LAP, y zona (1-6, para el color), más chips, avisos y la nota."""
+    rows = []
+    for step in _flat_steps(workout):
+        if step["type"] == "RepeatGroupDTO":
+            reps = int(step["numberOfIterations"])
+            subs = [(sub, reps) for sub in step["workoutSteps"]]
+        else:
+            subs = [(step, 1)]
+        for sub, reps in subs:
+            info = sub.get("_preview", {})
+            is_lap = sub.get("endCondition", {}).get("conditionTypeId") == END_CONDITION_LAP_BUTTON["conditionTypeId"]
+            row = {
+                "name": info.get("name", _STEP_TYPE_LABEL.get(sub["stepType"]["stepTypeId"], "Bloque")),
+                "detail": info.get("detail", ""),
+                "zone": info.get("zone", 2),
+                "reps": reps,
+                "end": "lap" if is_lap else "time",
+                "duration_minutes": None if is_lap else round(sub["endConditionValue"] * reps / 60, 2),
+            }
+            if sub.get("targetType", {}).get("workoutTargetTypeId") == TARGET_POWER_ZONE["workoutTargetTypeId"]:
+                row["target_low_watts"] = sub["targetValueOne"]
+                row["target_high_watts"] = sub["targetValueTwo"]
+            if sub.get("targetType", {}).get("workoutTargetTypeId") == TARGET_HEART_RATE_ZONE["workoutTargetTypeId"]:
+                row["target_hr_zone"] = sub["zoneNumber"]
+            rows.append(row)
+    # La rampa tiene decenas de escalones: se muestran como una sola fila.
+    ramp = [r for r in rows if r["name"] == "Rampa"]
+    if len(ramp) > 1:
+        first = rows.index(ramp[0])
+        merged = dict(ramp[0])
+        merged.update(
+            detail=f"{len(ramp)} escalones de 1′ · {ramp[0]['target_low_watts']}–{ramp[-1]['target_high_watts']} W · ERG",
+            duration_minutes=round(sum(r["duration_minutes"] for r in ramp), 2),
+            zone=6,
+            target_high_watts=ramp[-1]["target_high_watts"],
+        )
+        rows = rows[:first] + [merged] + [r for r in rows if r["name"] != "Rampa"][first:]
+    return {
+        "modality": modality,
+        "workout_name": workout["workoutName"],
+        "estimated_duration_minutes": round(workout["estimatedDurationInSecs"] / 60),
+        "approximate": any(r["end"] == "lap" for r in rows),
+        "steps": rows,
+        "chips": chips,
+        "warnings": warnings,
+        "note": note,
     }

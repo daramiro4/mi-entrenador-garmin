@@ -23,11 +23,14 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from garminconnect import Garmin
 from workout_builder import (
+    DEFAULT_RODILLO_MAX_MINUTES,
     HR_VARIANTS,
-    SPIN_KINDS,
-    build_cycling_workout,
+    MODALITIES,
+    PlanWorkoutError,
     build_hr_workout,
-    build_spinning_workout,
+    build_plan_workout,
+    strip_private,
+    summarize_plan_workout,
     summarize_workout,
 )
 
@@ -35,8 +38,6 @@ SUPPORTED_SESSION_TYPES = ("z2", "quality")
 # Sesión extra en el gimnasio (voluntaria, no es una fila de planned_sessions):
 # por pulso, sin FTP ni TSS -- solo la variante que eligió mi-entrenador-web.
 EXTRA_HR_SESSION_TYPE = "extra_hr"
-# Sesión del plan (z2/calidad) hecha en spinning por pulso: `kind`, `duration_minutes` (z2) y `spice`.
-SPINNING_HR_SESSION_TYPE = "spinning_hr"
 
 
 class handler(BaseHTTPRequestHandler):
@@ -70,7 +71,6 @@ class handler(BaseHTTPRequestHandler):
         ftp_watts = body.get("ftp_watts")
         preview = bool(body.get("preview"))
         ramp_test = bool(body.get("ramp_test"))
-        lap_start = bool(body.get("lap_start"))
 
         if session_type == EXTRA_HR_SESSION_TYPE:
             variant = body.get("variant")
@@ -78,55 +78,49 @@ class handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": "missing or invalid fields"})
                 return
             self._build_and_send(
-                lambda: build_hr_workout(variant, date_str, spice=bool(body.get("spice"))), date_str, preview
-            )
-            return
-
-        if session_type == SPINNING_HR_SESSION_TYPE:
-            kind = body.get("kind")
-            if not date_str or kind not in SPIN_KINDS:
-                self._send_json(400, {"ok": False, "error": "missing or invalid fields"})
-                return
-            self._build_and_send(
-                lambda: build_spinning_workout(
-                    kind, date_str, duration_minutes=duration_minutes, spice=body.get("spice", True) is not False
-                ),
+                lambda: (build_hr_workout(variant, date_str, spice=bool(body.get("spice"))), None),
                 date_str,
                 preview,
             )
             return
 
-        has_tss = isinstance(planned_tss, (int, float))
-        # duration_minutes solo es válido para z2 (reacclimatización, decisión 5)
-        # -- quality siempre necesita planned_tss para construir los intervalos.
-        has_duration = session_type == "z2" and isinstance(duration_minutes, (int, float))
-
-        if (
-            not date_str
-            or session_type not in SUPPORTED_SESSION_TYPES
-            or not isinstance(ftp_watts, (int, float))
-            or not (has_tss or has_duration or (ramp_test and session_type == "quality"))
-        ):
+        # Sesión del plan: la modalidad (rodillo, gimnasio o calle) es obligatoria, sin valor por defecto.
+        modality = body.get("modality")
+        if modality not in MODALITIES:
+            self._send_json(400, {"ok": False, "error": "missing or invalid modality (rodillo, gimnasio o calle)"})
+            return
+        if not date_str or session_type not in SUPPORTED_SESSION_TYPES:
             self._send_json(400, {"ok": False, "error": "missing or invalid fields"})
             return
 
-        self._build_and_send(
-            lambda: build_cycling_workout(
+        def number(value):
+            return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+        max_minutes = number(body.get("max_minutes"))
+        max_minutes = int(max_minutes) if max_minutes and max_minutes > 0 else DEFAULT_RODILLO_MAX_MINUTES
+
+        def build():
+            workout, chips, warnings, note = build_plan_workout(
+                modality,
                 session_type,
-                ftp_watts,
                 date_str,
-                planned_tss=planned_tss if has_tss else None,
-                duration_minutes=duration_minutes if has_duration else None,
+                ftp_watts=number(ftp_watts),
+                planned_tss=number(planned_tss),
+                # duration_minutes solo vale para z2 (reaclimatación, decisión 5): la calidad sale del TSS.
+                duration_minutes=number(duration_minutes) if session_type == "z2" else None,
                 ramp_test=ramp_test,
-                lap_start=lap_start,
-            ),
-            date_str,
-            preview,
-        )
+                max_minutes=max_minutes,
+            )
+            return workout, summarize_plan_workout(workout, modality, chips, warnings, note)
+
+        self._build_and_send(build, date_str, preview)
 
     def _build_and_send(self, build_workout, date_str, preview):
         try:
-            workout_json = build_workout()
+            workout_json, plan_preview = build_workout()
+        except PlanWorkoutError as e:
+            self._send_json(400, {"ok": False, "error": str(e)})
+            return
         except Exception as e:  # noqa: BLE001
             self._send_json(400, {"ok": False, "error": str(e)})
             return
@@ -134,8 +128,9 @@ class handler(BaseHTTPRequestHandler):
         # La vista previa no toca Garmin en absoluto -- ni credenciales ni
         # red -- para que sea barata y no dependa de que la cuenta esté bien.
         if preview:
-            self._send_json(200, {"ok": True, "preview": summarize_workout(workout_json)})
+            self._send_json(200, {"ok": True, "preview": plan_preview or summarize_workout(workout_json)})
             return
+        workout_json = strip_private(workout_json)
 
         garmin_email = os.environ.get("GARMIN_EMAIL")
         garmin_pass = os.environ.get("GARMIN_PASSWORD")
